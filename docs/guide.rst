@@ -1,18 +1,30 @@
 How to Use Mistune
 ==================
 
-Use ``mistune.html()`` to convert Markdown text to HTML::
+Create a reusable parser to convert untrusted Markdown text to HTML safely::
 
     import mistune
 
-    mistune.html(YOUR_MARKDOWN_TEXT)
+    markdown = mistune.create_markdown()
+    markdown(YOUR_MARKDOWN_TEXT)
 
-The ``mistune.html()`` function enables these features by default:
+``create_markdown()`` escapes raw HTML and rejects unsafe URL schemes by
+default. See :doc:`security` for the complete trust model.
+
+Legacy convenience parser
+-------------------------
+
+The ``mistune.html()`` compatibility helper enables these features by default:
 
 * It does not escape HTML tags.
 * It uses the **strikethrough** plugin.
 * It uses the **table** plugin.
 * It uses the **footnote** plugin.
+
+Use it only for trusted Markdown or when an external HTML sanitizer processes
+the result::
+
+    mistune.html(TRUSTED_MARKDOWN_TEXT)
 
 
 Customize Mistune
@@ -67,7 +79,8 @@ renderer adds syntax highlighting to fenced code blocks::
     class HighlightRenderer(mistune.HTMLRenderer):
         def block_code(self, code, info=None):
             if info:
-                lexer = get_lexer_by_name(info, stripall=True)
+                lang = info.split(None, 1)[0]
+                lexer = get_lexer_by_name(lang, stripall=True)
                 formatter = html.HtmlFormatter()
                 return highlight(code, lexer, formatter)
             return '<pre><code>' + mistune.escape(code) + '</code></pre>'
@@ -76,8 +89,38 @@ renderer adds syntax highlighting to fenced code blocks::
 
     print(markdown('```python\nassert 1 == 1\n```'))
 
-This renderer uses Pygments to highlight fenced code blocks. For more
-renderer details, see :ref:`renderers`.
+This renderer uses Pygments to highlight fenced code blocks. The first word
+of the info string selects the language, as in the built-in HTML renderer.
+Additional text, such as ``title=example.py`` after ``python``, is ignored
+by this example. For more renderer details, see :ref:`renderers`.
+
+Per-document renderer context
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``state.env`` to pass context for one document. The HTML rendering methods
+receive text and token attributes, rather than the state itself. Override
+``render_token`` to read the context before delegating to the HTML renderer.
+For example, this renderer prefixes image URLs for each document::
+
+    class ImagePrefixRenderer(mistune.HTMLRenderer):
+        def render_token(self, token, state):
+            if token['type'] == 'image':
+                attrs = dict(token['attrs'])
+                attrs['url'] = state.env.get('image_prefix', '') + attrs['url']
+                token = dict(token, attrs=attrs)
+            return super().render_token(token, state)
+
+    markdown = mistune.create_markdown(renderer=ImagePrefixRenderer())
+    state = markdown.block.state_cls()
+    state.env['image_prefix'] = '/assets/'
+    html, state = markdown.parse('![Logo](logo.png)', state=state)
+    print(html.strip())
+    # <p><img src="/assets/logo.png" alt="Logo" /></p>
+
+Create a fresh state for each document. This keeps the context out of mutable
+renderer attributes. Copying the image token and its attributes also leaves
+the original parsed URL intact. Delegating to ``HTMLRenderer`` retains its
+normal escaping and URL-scheme checks.
 
 
 .. _abstract-syntax-tree:
